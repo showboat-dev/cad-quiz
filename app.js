@@ -35,9 +35,47 @@
     } catch (e) { return {}; }
   }
 
+  /* ---------- 云端同步（服务器 SQLite 保存） ---------- */
+
+  var API_BASE = 'api/data';
+
+  // 把一条记录写到服务器；失败时静默忽略，本地 localStorage 仍然有效
+  function remoteSet(key, value) {
+    try {
+      fetch(API_BASE + '/' + encodeURIComponent(key), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: value,
+        keepalive: true
+      }).catch(function () {});
+    } catch (e) { /* 忽略 */ }
+  }
+
+  // 启动时从服务器拉取全部记录写入本地；本地有而服务器没有的，上传到服务器
+  function syncFromServer() {
+    var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 3000);
+    return fetch(API_BASE, ctrl ? { signal: ctrl.signal } : undefined)
+      .then(function (r) { clearTimeout(timer); if (!r.ok) throw new Error('bad status'); return r.json(); })
+      .then(function (remote) {
+        Object.keys(remote).forEach(function (k) {
+          try { localStorage.setItem(k, remote[k]); } catch (e) {}
+        });
+        for (var i = 0; i < localStorage.length; i++) {
+          var k = localStorage.key(i);
+          if (k && k.indexOf('cadquiz.v1.') === 0 && !Object.prototype.hasOwnProperty.call(remote, k)) {
+            remoteSet(k, localStorage.getItem(k));
+          }
+        }
+      })
+      .catch(function () { clearTimeout(timer); /* 服务器不可用时使用本地缓存 */ });
+  }
+
   function saveExcluded() {
-    try { localStorage.setItem(EXCLUDED_KEY, JSON.stringify(state.excluded)); }
+    var s = JSON.stringify(state.excluded);
+    try { localStorage.setItem(EXCLUDED_KEY, s); }
     catch (e) { /* 无痕模式等情况下忽略 */ }
+    remoteSet(EXCLUDED_KEY, s);
   }
 
   // 转义后再把 URL 变成链接
@@ -58,8 +96,11 @@
   }
 
   function saveResults() {
-    try { localStorage.setItem(KEY_PREFIX + state.bankId, JSON.stringify(state.results)); }
+    var key = KEY_PREFIX + state.bankId;
+    var s = JSON.stringify(state.results);
+    try { localStorage.setItem(key, s); }
     catch (e) { /* 无痕模式等情况下忽略 */ }
+    remoteSet(key, s);
   }
 
   function sameSet(a, b) {
@@ -117,18 +158,79 @@
 
   /* ---------- 动作 ---------- */
 
-  function openBank(id) {
+  /* ---------- 路由（URL hash） ---------- */
+  // #/                 首页
+  // #/bank/<id>        题库（默认第一题）
+  // #/bank/<id>/q/<n>  第 n 题，n 为题库中的原始序号（从 1 开始），与乱序、筛选无关
+
+  function parseHash() {
+    var m = /^#\/bank\/([^\/]+)(?:\/q\/(\d+))?$/.exec(location.hash);
+    if (!m) return { view: 'home' };
+    var bankId = decodeURIComponent(m[1]);
+    if (!BANKS.some(function (b) { return b.id === bankId; })) return { view: 'home' };
+    return { view: 'quiz', bankId: bankId, qNum: m[2] ? parseInt(m[2], 10) : null };
+  }
+
+  function routeHash() {
+    if (state.view !== 'quiz') return '#/';
+    var h = '#/bank/' + encodeURIComponent(state.bankId);
+    if (state.order.length) h += '/q/' + (state.order[state.pos] + 1);
+    return h;
+  }
+
+  // replace=true 只替换当前历史记录（用于筛选、乱序等不切题的变化）
+  function syncHash(replace) {
+    var h = routeHash();
+    if (location.hash === h) return;
+    if (replace) history.replaceState(null, '', h);
+    else history.pushState(null, '', h);
+  }
+
+  // 进入题库：重置筛选，构建顺序
+  function enterBank(id) {
     state.view = 'quiz';
     state.bankId = id;
     state.results = loadResults(id);
     state.filter = 'all';
     buildOrder();
+  }
+
+  // 定位到题库中的原始序号 origIdx；若被当前筛选排除，则切回全部
+  function showQuestion(origIdx) {
+    var idx = state.order.indexOf(origIdx);
+    if (idx < 0) {
+      state.filter = 'all';
+      buildOrder();
+      idx = state.order.indexOf(origIdx);
+    }
+    if (idx >= 0) { state.pos = idx; loadCurrent(); }
+  }
+
+  // 根据当前 hash 更新界面（启动、前进后退、手动改 hash 时调用）
+  function applyRoute() {
+    var r = parseHash();
+    if (r.view === 'home') {
+      state.view = 'home';
+    } else {
+      if (state.view !== 'quiz' || state.bankId !== r.bankId) {
+        enterBank(r.bankId);
+      }
+      if (r.qNum) showQuestion(r.qNum - 1);
+    }
+    render();
+    syncHash(true); // 规范化网址，例如 q 超出范围时修正
+  }
+
+  function openBank(id) {
+    enterBank(id);
+    syncHash(false);
     render();
     window.scrollTo(0, 0);
   }
 
   function goHome() {
     state.view = 'home';
+    syncHash(false);
     render();
   }
 
@@ -183,6 +285,7 @@
     if (n < 0 || n >= state.order.length) return;
     state.pos = n;
     loadCurrent();
+    syncHash(false);
     render();
     window.scrollTo(0, 0);
   }
@@ -192,18 +295,21 @@
     if (!n || n < 1 || n > state.order.length) return;
     state.pos = n - 1;
     loadCurrent();
+    syncHash(false);
     render();
   }
 
   function setFilter(f) {
     state.filter = f;
     buildOrder();
+    syncHash(true);
     render();
   }
 
   function toggleShuffle() {
     state.shuffle = !state.shuffle;
     buildOrder();
+    syncHash(true);
     render();
   }
 
@@ -214,6 +320,7 @@
     saveExcluded();
     saveResults();
     buildOrder();
+    syncHash(true);
     render();
   }
 
@@ -561,6 +668,13 @@
     }
   });
 
-  state.excluded = loadExcluded();
-  render();
+  // 先从服务器同步最新记录（失败则用本地缓存），再按网址渲染
+  // 这样直接打开某一题的链接时，显示的也是最新的答题记录
+  window.addEventListener('hashchange', applyRoute);
+  window.addEventListener('popstate', applyRoute);
+
+  syncFromServer().then(function () {
+    state.excluded = loadExcluded();
+    applyRoute();
+  });
 })();
