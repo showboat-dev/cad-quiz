@@ -3,6 +3,7 @@
 
   var BANKS = window.BANKS || [];
   var KEY_PREFIX = 'cadquiz.v1.';
+  var EXCLUDED_KEY = 'cadquiz.v1.excluded';
   var app = document.getElementById('app');
 
   var state = {
@@ -14,6 +15,7 @@
     order: [],         // 当前列表中的题目下标（相对 bank.questions）
     pos: 0,            // 当前在 order 中的位置
     picked: [],        // 当前题已选字母
+    excluded: {},      // { questionId: [letter] }
     revealed: false,   // 当前题是否已作答并显示结果
     results: {}        // { questionId: { ok, picked } }
   };
@@ -24,6 +26,18 @@
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function loadExcluded() {
+    try {
+      var saved = JSON.parse(localStorage.getItem(EXCLUDED_KEY));
+      return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+    } catch (e) { return {}; }
+  }
+
+  function saveExcluded() {
+    try { localStorage.setItem(EXCLUDED_KEY, JSON.stringify(state.excluded)); }
+    catch (e) { /* 无痕模式等情况下忽略 */ }
   }
 
   // 转义后再把 URL 变成链接
@@ -120,7 +134,7 @@
 
   function pick(letter) {
     var q = currentQuestion();
-    if (!q || state.revealed) return;
+    if (!q || state.revealed || (state.excluded[q.id] || []).indexOf(letter) >= 0) return;
     if (q.multi) {
       var i = state.picked.indexOf(letter);
       if (i >= 0) state.picked.splice(i, 1); else state.picked.push(letter);
@@ -130,6 +144,22 @@
       state.picked = [letter];
       submit();
     }
+  }
+
+  function toggleExclude(letter) {
+    var q = currentQuestion();
+    if (!q || state.revealed || !q.options.some(function (o) { return o.k === letter; })) return;
+    var excluded = (state.excluded[q.id] || []).slice();
+    var i = excluded.indexOf(letter);
+    if (i >= 0) excluded.splice(i, 1);
+    else {
+      excluded.push(letter);
+      state.picked = state.picked.filter(function (picked) { return picked !== letter; });
+    }
+    if (excluded.length) state.excluded[q.id] = excluded;
+    else delete state.excluded[q.id];
+    saveExcluded();
+    render();
   }
 
   function submit() {
@@ -180,6 +210,8 @@
   function resetProgress() {
     if (!window.confirm('确定清空本题库的所有答题记录吗？')) return;
     state.results = {};
+    currentBank().questions.forEach(function (q) { delete state.excluded[q.id]; });
+    saveExcluded();
     saveResults();
     buildOrder();
     render();
@@ -272,23 +304,28 @@
   }
 
   function renderCard(q, total) {
-    var letters = q.options.map(function (o) { return o.k; });
     var opts = q.options.map(function (o) {
       var cls = ['opt'];
       var isPicked = state.picked.indexOf(o.k) >= 0;
       var isAnswer = q.answer.indexOf(o.k) >= 0;
+      var isExcluded = (state.excluded[q.id] || []).indexOf(o.k) >= 0;
       if (state.revealed) {
         if (isAnswer) cls.push('ok');
         else if (isPicked) cls.push('bad');
       } else if (isPicked) {
         cls.push('sel');
       }
+      if (isExcluded && !state.revealed) cls.push('excluded');
       return '' +
-        '<li><button class="' + cls.join(' ') + '" data-opt="' + esc(o.k) + '"' +
-          (state.revealed ? ' disabled' : '') + '>' +
+        '<li class="option-row"><button class="' + cls.join(' ') + '" data-opt="' + esc(o.k) + '"' +
+          (state.revealed || isExcluded ? ' disabled' : '') + '>' +
           '<span class="k">' + esc(o.k) + '</span>' +
           '<span class="t"><span class="english" lang="en">' + esc(o.t) + '</span><span class="chinese" lang="zh-CN">' + esc(o.zh || '') + '</span></span>' +
-        '</button></li>';
+        '</button>' +
+        (state.revealed
+          ? (isExcluded ? '<span class="excluded-tag">已排除</span>' : '')
+          : '<button type="button" class="exclude-btn' + (isExcluded ? ' on' : '') + '" data-exclude="' + esc(o.k) + '" aria-label="' + (isExcluded ? '恢复' : '排除') + '选项 ' + esc(o.k) + '" aria-pressed="' + isExcluded + '">' + (isExcluded ? '恢复' : '排除') + '</button>') +
+        '</li>';
     }).join('');
 
     var pos = state.pos + 1;
@@ -478,10 +515,11 @@
   /* ---------- 事件 ---------- */
 
   app.addEventListener('click', function (e) {
-    var t = e.target.closest('[data-bank],[data-filter],[data-act],[data-opt],[data-lang]');
+    var t = e.target.closest('[data-bank],[data-filter],[data-act],[data-opt],[data-lang],[data-exclude]');
     if (!t) return;
     if (t.hasAttribute('data-bank')) return openBank(t.getAttribute('data-bank'));
     if (t.hasAttribute('data-filter')) return setFilter(t.getAttribute('data-filter'));
+    if (t.hasAttribute('data-exclude')) return toggleExclude(t.getAttribute('data-exclude'));
     if (t.hasAttribute('data-opt')) return pick(t.getAttribute('data-opt'));
     if (t.hasAttribute('data-lang')) return setLanguage(t.getAttribute('data-lang'));
     var act = t.getAttribute('data-act');
@@ -523,5 +561,6 @@
     }
   });
 
+  state.excluded = loadExcluded();
   render();
 })();
