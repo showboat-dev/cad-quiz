@@ -14,6 +14,7 @@ services:
     build: ./api
     volumes:
       - cadquiz-data:/data
+      - ./seed:/seed:ro
     restart: unless-stopped
 
 volumes:

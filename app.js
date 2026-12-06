@@ -71,6 +71,16 @@
       .catch(function () { clearTimeout(timer); /* 服务器不可用时使用本地缓存 */ });
   }
 
+  // 题库：优先从服务器读取；没有服务器时（如 GitHub Pages）使用 data/banks.js 中的静态副本
+  function loadBanks() {
+    var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 5000);
+    return fetch('api/banks', ctrl ? { signal: ctrl.signal } : undefined)
+      .then(function (r) { clearTimeout(timer); if (!r.ok) throw new Error('bad status'); return r.json(); })
+      .then(function (list) { if (Array.isArray(list) && list.length) BANKS = list; })
+      .catch(function () { clearTimeout(timer); /* 使用静态副本 */ });
+  }
+
   function saveExcluded() {
     var s = JSON.stringify(state.excluded);
     try { localStorage.setItem(EXCLUDED_KEY, s); }
@@ -673,7 +683,7 @@
   window.addEventListener('hashchange', applyRoute);
   window.addEventListener('popstate', applyRoute);
 
-  syncFromServer().then(function () {
+  Promise.all([loadBanks(), syncFromServer()]).then(function () {
     state.excluded = loadExcluded();
     applyRoute();
   });
